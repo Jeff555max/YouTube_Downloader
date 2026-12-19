@@ -1,0 +1,15 @@
+.git
+.gitignore
+.dockerignore
+.gitattributes
+__pycache__
+*.pyc
+*.pyo
+build
+dist
+downloads
+cookies
+*.md
+SETUP_OTHER_PC.json
+VideoDownloader.spec
+create_shortcut.ps1

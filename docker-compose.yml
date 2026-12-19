@@ -1,0 +1,28 @@
+services:
+  video-downloader:
+    build: .
+    image: video-downloader:latest
+    container_name: video-downloader
+    ports:
+      # Только локально: интерфейс доступен на этом компьютере, не из сети.
+      - "127.0.0.1:6080:6080"
+    environment:
+      DOWNLOAD_DIR: /downloads
+      COOKIES_FILE: /cookies/cookies.txt
+      VIDEO_DOWNLOADER_DOCKER: "1"
+    volumes:
+      # Скачанные файлы появляются в папке downloads рядом с этим файлом.
+      - ./downloads:/downloads
+      # Сюда можно положить cookies.txt (необязательно). Монтируется на запись:
+      # yt-dlp сохраняет cookies обратно в файл при завершении работы.
+      - ./cookies:/cookies
+      # Настройки приложения (выбранный прокси и т.п.) сохраняются между перезапусками.
+      - vd_config:/root/.config/VideoDownloader
+    extra_hosts:
+      # Чтобы из контейнера был доступен прокси, запущенный на компьютере.
+      - "host.docker.internal:host-gateway"
+    shm_size: "1gb"
+    restart: unless-stopped
+
+volumes:
+  vd_config:

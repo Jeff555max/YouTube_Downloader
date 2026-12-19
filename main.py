@@ -140,6 +140,18 @@ PROXY_PRESETS = [
     ("socks5h://127.0.0.1:10808", "SOCKS5h · 127.0.0.1:10808 (v2rayN)"),
 ]
 
+# В Docker-контейнере 127.0.0.1 — это сам контейнер, а прокси, запущенный
+# на компьютере пользователя, доступен по адресу host.docker.internal.
+# Эти пункты добавляются в список, когда приложение запущено в Docker.
+PROXY_PRESETS_DOCKER = [
+    ("http://host.docker.internal:8080", "Docker: HTTP компьютера · 8080"),
+    ("http://host.docker.internal:7890", "Docker: HTTP компьютера · 7890 (Clash)"),
+    ("http://host.docker.internal:10809", "Docker: HTTP компьютера · 10809 (v2rayN)"),
+    ("socks5h://host.docker.internal:1080", "Docker: SOCKS5h компьютера · 1080"),
+    ("socks5h://host.docker.internal:7891", "Docker: SOCKS5h компьютера · 7891 (Clash)"),
+    ("socks5h://host.docker.internal:10808", "Docker: SOCKS5h компьютера · 10808 (v2rayN)"),
+]
+
 
 class FormatButton(QPushButton):
     def __init__(self, fmt):
@@ -181,7 +193,8 @@ class MainWindow(QMainWindow):
         self.setMinimumWidth(700)
         self.setStyleSheet(STYLE)
         self.settings = QSettings("VideoDownloader", "VideoDownloader")
-        self.save_path = os.path.expanduser("~/Downloads")
+        # В Docker папка сохранения задаётся переменной DOWNLOAD_DIR (/downloads).
+        self.save_path = os.environ.get("DOWNLOAD_DIR", "").strip() or os.path.expanduser("~/Downloads")
         self.formats = []
         self.fetch_thread = None
         self.dl_thread = None
@@ -240,6 +253,11 @@ class MainWindow(QMainWindow):
         for key, label in COOKIE_BROWSERS:
             if key in installed:
                 self.cookie_combo.addItem(f"Браузер: {label}", ("browser", key))
+        # В Docker браузеры с cookies недоступны, поэтому можно заранее положить
+        # cookies.txt в примонтированную папку cookies и выбрать готовый пункт.
+        cookies_file = os.environ.get("COOKIES_FILE", "").strip()
+        if cookies_file:
+            self.cookie_combo.addItem("Файл cookies.txt (из папки cookies)", ("file", cookies_file))
         self.cookie_combo.addItem("Файл cookies.txt…", ("file", None))
         self.cookie_combo.currentIndexChanged.connect(self._on_cookie_changed)
         cookie_row.addWidget(self.cookie_combo, 1)
@@ -254,7 +272,10 @@ class MainWindow(QMainWindow):
         self.proxy_combo.setEditable(True)
         self.proxy_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         self.proxy_combo.lineEdit().setClearButtonEnabled(True)
-        for value, label in PROXY_PRESETS:
+        proxy_presets = list(PROXY_PRESETS)
+        if os.environ.get("VIDEO_DOWNLOADER_DOCKER") == "1":
+            proxy_presets += PROXY_PRESETS_DOCKER
+        for value, label in proxy_presets:
             self.proxy_combo.addItem(label, value)
         self.proxy_combo.lineEdit().setPlaceholderText(
             "необязательно: выберите из списка или введите свой адрес"
@@ -416,7 +437,7 @@ class MainWindow(QMainWindow):
         if not choice:
             return
         mode, value = choice
-        if mode == "file":
+        if mode == "file" and not value:
             path, _ = QFileDialog.getOpenFileName(
                 self, "Выберите файл cookies.txt", "",
                 "Cookies (*.txt);;Все файлы (*)"
