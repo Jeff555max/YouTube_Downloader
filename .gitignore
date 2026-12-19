@@ -2,6 +2,7 @@
 build/
 dist/
 *.spec
+!VideoDownloader.spec
 
 # Python
 __pycache__/
@@ -9,6 +10,9 @@ __pycache__/
 *.pyo
 .env
 venv/
+
+# Локальные файлы (не загружать в репозиторий)
+SETUP_OTHER_PC.json
 
 # IDE
 .vscode/

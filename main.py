@@ -3,12 +3,14 @@ import os
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QLineEdit, QPushButton, QLabel, QFileDialog, QProgressBar,
-    QScrollArea, QFrame, QButtonGroup, QMessageBox
+    QScrollArea, QFrame, QButtonGroup, QMessageBox, QComboBox
 )
-from PyQt6.QtCore import Qt, QSize
+from PyQt6.QtCore import Qt, QSize, QSettings
 from PyQt6.QtGui import QFont, QIcon, QClipboard
 
-from downloader import FetchFormatsThread, DownloadThread
+from downloader import (
+    COOKIE_BROWSERS, FetchFormatsThread, DownloadThread, installed_cookie_browsers,
+)
 
 
 STYLE = """
@@ -93,6 +95,27 @@ QProgressBar::chunk {
     border-radius: 6px;
     background: #3b82f6;
 }
+QComboBox#cookie_combo {
+    border: 2px solid #cbd5e1;
+    border-radius: 8px;
+    padding: 6px 10px;
+    background: white;
+    font-size: 13px;
+}
+QComboBox#cookie_combo:hover { border-color: #94a3b8; }
+QComboBox#proxy_combo {
+    border: 2px solid #cbd5e1;
+    border-radius: 8px;
+    padding: 6px 10px;
+    background: white;
+    font-size: 13px;
+}
+QComboBox#proxy_combo:hover { border-color: #94a3b8; }
+QComboBox#proxy_combo QLineEdit {
+    border: none;
+    background: transparent;
+    padding: 0;
+}
 """
 
 QUALITY_COLORS = {
@@ -100,6 +123,22 @@ QUALITY_COLORS = {
     "SD": ("#bfdbfe", "#2563eb"),
     "Audio": ("#d1fae5", "#059669"),
 }
+
+# Готовые варианты для выпадающего списка «Прокси» (адрес, подпись).
+# Поле редактируемое: можно выбрать вариант из списка или ввести свой адрес.
+PROXY_PRESETS = [
+    ("", "Без прокси (напрямую)"),
+    ("http://127.0.0.1:8080", "HTTP · 127.0.0.1:8080"),
+    ("http://127.0.0.1:3128", "HTTP · 127.0.0.1:3128 (Squid)"),
+    ("https://127.0.0.1:8443", "HTTPS · 127.0.0.1:8443"),
+    ("socks5://127.0.0.1:1080", "SOCKS5 · 127.0.0.1:1080"),
+    ("socks5h://127.0.0.1:1080", "SOCKS5h · 127.0.0.1:1080"),
+    ("socks5h://127.0.0.1:9050", "SOCKS5h · 127.0.0.1:9050 (Tor)"),
+    ("http://127.0.0.1:7890", "HTTP · 127.0.0.1:7890 (Clash)"),
+    ("socks5h://127.0.0.1:7891", "SOCKS5h · 127.0.0.1:7891 (Clash)"),
+    ("http://127.0.0.1:10809", "HTTP · 127.0.0.1:10809 (v2rayN)"),
+    ("socks5h://127.0.0.1:10808", "SOCKS5h · 127.0.0.1:10808 (v2rayN)"),
+]
 
 
 class FormatButton(QPushButton):
@@ -141,10 +180,14 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("Video Downloader")
         self.setMinimumWidth(700)
         self.setStyleSheet(STYLE)
+        self.settings = QSettings("VideoDownloader", "VideoDownloader")
         self.save_path = os.path.expanduser("~/Downloads")
         self.formats = []
         self.fetch_thread = None
         self.dl_thread = None
+        self.cookie_choice = ("auto", None)
+        self._prev_cookie_index = 0
+        self.active_cookie_source = None
         self._build_ui()
 
     def _build_ui(self):
@@ -173,6 +216,7 @@ class MainWindow(QMainWindow):
         self.url_input = QLineEdit()
         self.url_input.setObjectName("url_input")
         self.url_input.setPlaceholderText("https://www.youtube.com/watch?v=...")
+        self.url_input.returnPressed.connect(self._fetch_formats)
         self.btn_fetch = QPushButton("Получить форматы")
         self.btn_fetch.setObjectName("btn_fetch")
         self.btn_fetch.clicked.connect(self._fetch_formats)
@@ -180,6 +224,54 @@ class MainWindow(QMainWindow):
         url_row.addWidget(self.url_input, 1)
         url_row.addWidget(self.btn_fetch)
         root.addLayout(url_row)
+
+        # Cookies row (always visible, so it can be changed after a fetch error)
+        cookie_row = QHBoxLayout()
+        cookie_row.addWidget(QLabel("Cookies:"))
+        self.cookie_combo = QComboBox()
+        self.cookie_combo.setObjectName("cookie_combo")
+        self.cookie_combo.setToolTip(
+            "Нужны, если YouTube требует войти или подтвердить, что вы не бот.\n"
+            "«Авто» — сначала без cookies, при блокировке пробует cookies из браузеров."
+        )
+        self.cookie_combo.addItem("Авто (при блокировке — из браузера)", ("auto", None))
+        self.cookie_combo.addItem("Не использовать", ("none", None))
+        installed = set(installed_cookie_browsers())
+        for key, label in COOKIE_BROWSERS:
+            if key in installed:
+                self.cookie_combo.addItem(f"Браузер: {label}", ("browser", key))
+        self.cookie_combo.addItem("Файл cookies.txt…", ("file", None))
+        self.cookie_combo.currentIndexChanged.connect(self._on_cookie_changed)
+        cookie_row.addWidget(self.cookie_combo, 1)
+        root.addLayout(cookie_row)
+
+        # Proxy row (optional; empty = direct connection).
+        # Editable dropdown: choose a preset or type a custom address.
+        proxy_row = QHBoxLayout()
+        proxy_row.addWidget(QLabel("Прокси:"))
+        self.proxy_combo = QComboBox()
+        self.proxy_combo.setObjectName("proxy_combo")
+        self.proxy_combo.setEditable(True)
+        self.proxy_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.proxy_combo.lineEdit().setClearButtonEnabled(True)
+        for value, label in PROXY_PRESETS:
+            self.proxy_combo.addItem(label, value)
+        self.proxy_combo.lineEdit().setPlaceholderText(
+            "необязательно: выберите из списка или введите свой адрес"
+        )
+        self.proxy_combo.setToolTip(
+            "Прокси для запросов к сайтам и загрузки видео.\n"
+            "Выберите готовый локальный адрес из списка (он должен быть запущен\n"
+            "на этом компьютере) или введите свой: http://host:port,\n"
+            "http://user:pass@host:port, https://host:port, socks5://host:port, socks5h://host:port.\n"
+            "«Без прокси (напрямую)» или пустое поле — подключение напрямую.\n"
+            "Выбор запоминается и восстанавливается при следующем запуске."
+        )
+        self.proxy_combo.setCurrentText(str(self.settings.value("proxy", "") or ""))
+        self.proxy_combo.activated.connect(self._on_proxy_selected)
+        self.proxy_combo.lineEdit().editingFinished.connect(self._save_proxy)
+        proxy_row.addWidget(self.proxy_combo, 1)
+        root.addLayout(proxy_row)
 
         # Status label
         self.lbl_status = QLabel("")
@@ -251,25 +343,96 @@ class MainWindow(QMainWindow):
         if text:
             self.url_input.setText(text.strip())
 
+    @staticmethod
+    def _normalize_proxy(text):
+        text = (text or "").strip()
+        if not text:
+            return ""
+        if "://" not in text:
+            text = "http://" + text
+        return text
+
+    def _save_proxy(self):
+        raw = self.proxy_combo.currentText()
+        proxy = self._normalize_proxy(raw)
+        if proxy != raw:
+            self.proxy_combo.setCurrentText(proxy)
+        self.settings.setValue("proxy", proxy)
+
+    def _on_proxy_selected(self, index):
+        value = self.proxy_combo.itemData(index)
+        if value is None:
+            value = self.proxy_combo.itemText(index)
+        self.proxy_combo.setCurrentText(value)
+        self._save_proxy()
+
+    def _current_proxy(self):
+        self._save_proxy()
+        return self.proxy_combo.currentText() or None
+
     def _fetch_formats(self):
+        if self.fetch_thread is not None and self.fetch_thread.isRunning():
+            return
         url = self.url_input.text().strip()
         if not url:
             QMessageBox.warning(self, "Ошибка", "Введите URL видео")
             return
+        proxy = self._current_proxy()
         self.lbl_status.setText("⏳ Получение информации о видео...")
         self.btn_fetch.setEnabled(False)
         self.formats_card.hide()
-        self.fetch_thread = FetchFormatsThread(url)
-        self.fetch_thread.finished.connect(self._on_formats)
-        self.fetch_thread.error.connect(self._on_error)
+        self.active_cookie_source = None
+        self.fetch_thread = FetchFormatsThread(url, self.cookie_choice, proxy)
+        self.fetch_thread.formats_ready.connect(self._on_formats)
+        self.fetch_thread.failed.connect(self._on_fetch_error)
         self.fetch_thread.start()
 
-    def _on_formats(self, formats):
+    def _on_formats(self, formats, cookie_source):
         self.formats = formats
-        self.lbl_status.setText(f"✅ Найдено форматов: {len(formats)}")
+        self.active_cookie_source = cookie_source
+        status = f"✅ Найдено форматов: {len(formats)}"
+        cookie_note = self._cookie_label(cookie_source)
+        if cookie_note:
+            status += f"  •  использованы {cookie_note}"
+        self.lbl_status.setText(status)
         self.btn_fetch.setEnabled(True)
         self._populate_formats(formats)
         self.formats_card.show()
+
+    @staticmethod
+    def _cookie_label(source):
+        if not source:
+            return ""
+        mode, value = source
+        if mode == "browser":
+            names = dict(COOKIE_BROWSERS)
+            return f"cookies: {names.get(value, value)}"
+        if mode == "file":
+            return f"cookies: {os.path.basename(value)}"
+        return ""
+
+    def _on_cookie_changed(self, index):
+        choice = self.cookie_combo.itemData(index)
+        if not choice:
+            return
+        mode, value = choice
+        if mode == "file":
+            path, _ = QFileDialog.getOpenFileName(
+                self, "Выберите файл cookies.txt", "",
+                "Cookies (*.txt);;Все файлы (*)"
+            )
+            if not path:
+                self.cookie_combo.blockSignals(True)
+                self.cookie_combo.setCurrentIndex(self._prev_cookie_index)
+                self.cookie_combo.blockSignals(False)
+                return
+            self.cookie_combo.setItemText(index, f"Файл: {os.path.basename(path)}")
+            self.cookie_choice = ("file", path)
+        else:
+            self.cookie_choice = choice
+        self._prev_cookie_index = index
+        # Источник cookies, сработавший при получении форматов, больше не актуален.
+        self.active_cookie_source = None
 
     def _populate_formats(self, formats):
         # Clear old buttons
@@ -299,20 +462,26 @@ class MainWindow(QMainWindow):
             self.lbl_path.setText(path)
 
     def _start_download(self):
+        if self.dl_thread is not None and self.dl_thread.isRunning():
+            return
         selected = self.btn_group.checkedButton()
         if not selected:
             QMessageBox.warning(self, "Ошибка", "Выберите формат")
             return
         fmt = selected.fmt
         url = self.url_input.text().strip()
+        proxy = self._current_proxy()
         self.btn_download.setEnabled(False)
+        self.lbl_status.setText("⏳ Загрузка...")
         self.progress_bar.setValue(0)
         self.progress_bar.show()
         self.lbl_speed.setText("")
-        self.dl_thread = DownloadThread(url, fmt, self.save_path)
+        self.dl_thread = DownloadThread(
+            url, fmt, self.save_path, self.cookie_choice, self.active_cookie_source, proxy
+        )
         self.dl_thread.progress.connect(self._on_progress)
-        self.dl_thread.finished.connect(self._on_done)
-        self.dl_thread.error.connect(self._on_error)
+        self.dl_thread.download_finished.connect(self._on_done)
+        self.dl_thread.failed.connect(self._on_download_error)
         self.dl_thread.start()
 
     def _on_progress(self, pct, info):
@@ -322,14 +491,28 @@ class MainWindow(QMainWindow):
     def _on_done(self):
         self.progress_bar.setValue(100)
         self.lbl_speed.setText("✅ Загрузка завершена!")
+        self.lbl_status.setText("✅ Готово")
         self.btn_download.setEnabled(True)
         QMessageBox.information(self, "Готово", f"Файл сохранён в:\n{self.save_path}")
 
-    def _on_error(self, msg):
+    def _on_fetch_error(self, msg):
         self.btn_fetch.setEnabled(True)
-        self.btn_download.setEnabled(True)
-        self.lbl_status.setText("❌ Ошибка")
+        self.btn_download.setEnabled(False)
+        self.lbl_status.setText("❌ Не удалось получить форматы")
         QMessageBox.critical(self, "Ошибка", msg)
+
+    def _on_download_error(self, msg):
+        self.btn_download.setEnabled(True)
+        self.lbl_status.setText("❌ Ошибка загрузки")
+        self.lbl_speed.setText("❌ Не удалось скачать")
+        QMessageBox.critical(self, "Ошибка", msg)
+
+    def closeEvent(self, event):
+        for thread in (self.fetch_thread, self.dl_thread):
+            if thread is not None and thread.isRunning():
+                thread.requestInterruption()
+                thread.wait(2000)
+        super().closeEvent(event)
 
 
 if __name__ == "__main__":
