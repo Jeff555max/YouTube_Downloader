@@ -140,10 +140,15 @@ def _base_opts(cookie_source=None, proxy=None):
         "color": "no_color",
         # Без JS-среды YouTube отдаёт неполный список форматов (часто только превью).
         "js_runtimes": _js_runtimes(),
-        "retries": 10,
-        "fragment_retries": 10,
+        # YouTube рвёт соединение с CDN на длинных загрузках (ошибка 10054):
+        # больше повторов, возобновление по чанкам и без параллельных потоков.
+        "retries": 30,
+        "fragment_retries": 30,
         "retry_sleep_functions": {"http": lambda n: 3 * n},
         "socket_timeout": 30,
+        "http_chunk_size": 10 * 1024 * 1024,
+        "concurrent_fragment_downloads": 1,
+        "skip_unavailable_fragments": True,
     }
     _apply_cookie_opts(opts, cookie_source)
     if proxy:
